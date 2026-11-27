@@ -60,7 +60,7 @@ NAME_MAX = 100
 STALE_DAYS = 0
 
 # При самом первом запуске: за сколько последних дней брать файлы из канала
-BACKFILL_DAYS = 7
+BACKFILL_DAYS = 30
 
 # Переводить названия на украинский (поля "_укр"). True / False
 TRANSLATE_UK = True
