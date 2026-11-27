@@ -1,0 +1,53 @@
+name: Ежедневное обновление фида
+
+on:
+  schedule:
+    - cron: "0 20 * * *"     # каждый день в 20:00 UTC = 22:00 по Киеву (зимой) / 23:00 (летом):
+                             # файл готов до полуночи, Prom забирает его ночью после 00:00
+  workflow_dispatch:          # кнопка «Run workflow» для ручного запуска
+
+permissions:
+  contents: write
+
+concurrency:
+  group: feed
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Установка библиотек
+        run: pip install -r requirements.txt
+
+      - name: Установка браузера (на случай, если сайт поставщика не пускает обычный запрос)
+        run: python -m playwright install --with-deps chromium
+
+      - name: Забрать файл из Telegram и собрать фид
+        env:
+          SITE_PROXY: ${{ secrets.SITE_PROXY }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+          TG_CHANNEL: ${{ secrets.TG_CHANNEL }}
+        run: python run.py
+
+      - name: Сохранить изменения
+        run: |
+          git config user.name "feed-bot"
+          git config user.email "feed-bot@users.noreply.github.com"
+          git add -A data docs
+          if git diff --cached --quiet; then
+            echo "Изменений нет"
+          else
+            git commit -m "Обновление фида $(date -u +%Y-%m-%d)"
+            git pull --rebase origin ${{ github.ref_name }}
+            git push
+          fi
