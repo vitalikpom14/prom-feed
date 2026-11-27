@@ -1,0 +1,49 @@
+name: Отправка новых товаров в Telegram-канал
+
+on:
+  schedule:
+    - cron: "0 0 * * *"      # 00:00 UTC = 02:00 по Киеву (зимой) / 03:00 (летом):
+                             # после ночного импорта на Prom (00:30), утром всё уже в канале
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Пробный запуск (ничего не отправлять): true / false"
+        default: "true"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: feed
+  cancel-in-progress: false
+
+jobs:
+  announce:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Отправка
+        env:
+          PROM_API_TOKEN: ${{ secrets.PROM_API_TOKEN }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+          TG_POST_CHANNEL: ${{ secrets.TG_POST_CHANNEL }}
+          DRY: ${{ github.event.inputs.dry_run }}
+        run: |
+          if [ "$DRY" = "true" ]; then python announce.py --dry-run | tee -a "$GITHUB_STEP_SUMMARY"; else python announce.py; fi
+      - name: Запомнить отправленное
+        run: |
+          git config user.name "feed-bot"
+          git config user.email "feed-bot@users.noreply.github.com"
+          git add -A data
+          if git diff --cached --quiet; then echo "Изменений нет"; else
+            git commit -m "Отправлено в канал $(date -u +%Y-%m-%d)"
+            git pull --rebase origin ${{ github.ref_name }}
+            git push
+          fi
