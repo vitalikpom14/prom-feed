@@ -467,8 +467,8 @@
   "name_uk": null,
   "price": 42.0,
   "site": {
-   "attempts": 1,
-   "checked": "2026-11-27",
+   "attempts": 2,
+   "checked": "2026-11-28",
    "found": false
   },
   "source": "11630_205-101.xlsx"
@@ -740,8 +740,8 @@
   "name_uk": null,
   "price": 3.8,
   "site": {
-   "attempts": 1,
-   "checked": "2026-11-27",
+   "attempts": 2,
+   "checked": "2026-11-28",
    "found": false
   },
   "source": "11582_205-93.xlsx"
@@ -834,8 +834,8 @@
   "name_uk": null,
   "price": 12.0,
   "site": {
-   "attempts": 1,
-   "checked": "2026-11-27",
+   "attempts": 2,
+   "checked": "2026-11-28",
    "found": false
   },
   "source": "11582_205-93.xlsx"
@@ -5944,8 +5944,8 @@
   "name_uk": null,
   "price": 8.0,
   "site": {
-   "attempts": 1,
-   "checked": "2026-11-27",
+   "attempts": 2,
+   "checked": "2026-11-28",
    "found": false
   },
   "source": "11630_205-101.xlsx"
@@ -6075,8 +6075,8 @@
   "name_uk": null,
   "price": 16.5,
   "site": {
-   "attempts": 1,
-   "checked": "2026-11-27",
+   "attempts": 2,
+   "checked": "2026-11-28",
    "found": false
   },
   "source": "11582_205-93.xlsx"
@@ -6708,8 +6708,8 @@
   "name_uk": null,
   "price": 15.0,
   "site": {
-   "attempts": 1,
-   "checked": "2026-11-27",
+   "attempts": 2,
+   "checked": "2026-11-28",
    "found": false
   },
   "source": "11618_205-98.xlsx"
@@ -7214,8 +7214,8 @@
   "name_uk": null,
   "price": 18.0,
   "site": {
-   "attempts": 1,
-   "checked": "2026-11-27",
+   "attempts": 2,
+   "checked": "2026-11-28",
    "found": false
   },
   "source": "11618_205-98.xlsx"
