@@ -302,6 +302,7 @@ BASE_COLUMNS = [
     "Висота,см",
     "Довжина,см",
     "Особисті_нотатки",
+    "Ідентифікатор_товару",  # ваш постоянный ID товара для Prom = артикул поставщика
 ]
 SPEC_TRIPLE = ["Назва_Характеристики", "Одиниця_виміру_Характеристики", "Значення_Характеристики"]
 COLUMNS = BASE_COLUMNS + SPEC_TRIPLE * S.MAX_SPECS
@@ -463,6 +464,7 @@ def build_rows(catalog):
                 _weight_kg(_spec(specs, r"^(вага|вес)( товару| товара| нетто| брутто)?$")),
                 *_dims(specs),
                 getattr(S, "PERSONAL_NOTE", ""),
+                re.sub(r"[^0-9A-Za-z_-]", "_", art)[:50],
             ]
             + spec_cells
         )
