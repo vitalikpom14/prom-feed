@@ -111,6 +111,7 @@ def main():
             "price": feed.sell_price(rec["price"]),
             "link": prom_api.product_link(prom[art], S.PROM_SHOP_URL, feed.short_name(rec["name"])),
             "photo": feed.IMG_DIR / photos[0] if photos else None,
+            "source": rec.get("source") or "",
         })
     since = getattr(S, "ANNOUNCE_FROM_DATE", "")
     if since:
@@ -124,16 +125,32 @@ def main():
     OUT_DIR.mkdir(exist_ok=True)
     today = date.today().isoformat()
     n = S.ANNOUNCE_MAX_PER_FILE
-    chunks = [rows[i:i + n] for i in range(0, len(rows), n)]
     outgoing = []
-    for k, chunk in enumerate(chunks, 1):
-        suffix = f"_{k}" if len(chunks) > 1 else ""
-        path = OUT_DIR / f"Новые_товары_{today}{suffix}.xlsx"
+    if not announced:
+        # Первая отправка (накопившиеся товары): файлами по ANNOUNCE_MAX_PER_FILE.
+        chunks = [rows[i:i + n] for i in range(0, len(rows), n)]
+        for k, chunk in enumerate(chunks, 1):
+            suffix = f"_{k}" if len(chunks) > 1 else ""
+            outgoing.append((f"Товары_{today}{suffix}", chunk))
+    else:
+        # Дальше: один файл на каждый новый файл поставщика, как есть.
+        groups = {}
+        for r in rows:
+            groups.setdefault(r["source"], []).append(r)
+        for k, (src, chunk) in enumerate(groups.items(), 1):
+            suffix = f"_{k}" if len(groups) > 1 else ""
+            outgoing.append((f"Новые_товары_{today}{suffix}", chunk))
+    ready = []
+    for name, chunk in outgoing:
+        path = OUT_DIR / f"{name}.xlsx"
         build_xlsx(chunk, path)
         caption = f"Новые товары на Prom: {len(chunk)} шт. ({today})"
         if notes():
             caption += "\n\n" + "\n".join(notes())
-        outgoing.append((path, caption))
+        ready.append((path, caption))
+    print("Файлов к отправке: " + str(len(ready)) + " (товаров в файлах: "
+          + ", ".join(str(len(c)) for _, c in outgoing) + ")")
+    outgoing = ready
     for r in rows[:3]:
         print(f"  пример: {r['article']} | {r['name'][:40]} | {r['price']} | {r['link']}")
     if dry:
