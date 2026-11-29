@@ -9,6 +9,9 @@ on:
       dry_run:
         description: "Пробный запуск (ничего не отправлять): true / false"
         default: "true"
+      resend_all:
+        description: "Разово: переотправить старые файлы через бота и удалить старые посты: true / false"
+        default: "false"
 
 permissions:
   contents: write
@@ -37,8 +40,11 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_TELEGRAPH_TOKEN: ${{ secrets.TG_TELEGRAPH_TOKEN }}
           DRY: ${{ github.event.inputs.dry_run }}
+          RESEND: ${{ github.event.inputs.resend_all }}
         run: |
-          if [ "$DRY" = "true" ]; then python announce.py --dry-run | tee -a "$GITHUB_STEP_SUMMARY"; else python announce.py; fi
+          if [ "$RESEND" = "true" ]; then
+            if [ "$DRY" = "true" ]; then python announce.py --resend-all --dry-run; else python announce.py --resend-all; fi
+          elif [ "$DRY" = "true" ]; then python announce.py --dry-run | tee -a "$GITHUB_STEP_SUMMARY"; else python announce.py; fi
       - name: Запомнить отправленное
         run: |
           git config user.name "feed-bot"
