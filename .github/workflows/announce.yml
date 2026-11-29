@@ -34,6 +34,8 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TG_SESSION: ${{ secrets.TG_SESSION }}
           TG_POST_CHANNEL: ${{ secrets.TG_POST_CHANNEL }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_TELEGRAPH_TOKEN: ${{ secrets.TG_TELEGRAPH_TOKEN }}
           DRY: ${{ github.event.inputs.dry_run }}
         run: |
           if [ "$DRY" = "true" ]; then python announce.py --dry-run | tee -a "$GITHUB_STEP_SUMMARY"; else python announce.py; fi
