@@ -1,4 +1,4 @@
-"""Ежедневные посты с НОВИНКАМИ в ваш Telegram-канал: фото, короткое описание (укр.), цена.
+"""Ежедневные посты с НОВИНКАМИ в ваш Telegram-канал: фото, название (укр.), цена.
 
 6 постов в день, по одному товару, в часы из DAILY_TIMES (по Киеву).
 Каждый товар публикуется только один раз (список — data/daily_posted.json).
@@ -32,8 +32,8 @@ NEW_DAYS = 30
 FALLBACK_ANY_IN_STOCK = False
 ORDER_URL = "https://t.me/vitalikpom"          # кнопка «Замовити»
 SITE_URL = "https://vorotila-opt.com.ua"       # кнопка «Перейти на сайт» (если ссылки на товар нет)
-MAX_SPECS_IN_POST = 4                          # сколько характеристик показать
-DESC_MAX = 300                                 # длина короткого описания (символов)
+# кнопка «Весь каталог» (запасная ссылка; обычно берётся из data/catalog_page.json)
+CATALOG_URL = "https://telegra.ph/VOROTILA--ves-katalog-11-29"
 # ================================================================================
 
 KYIV = ZoneInfo("Europe/Kyiv")
@@ -54,19 +54,6 @@ def due_slot(now):
         if slot <= now < slot + timedelta(minutes=LATE_MINUTES):
             best = t
     return best
-
-
-def clean_text(raw):
-    """HTML-описание поставщика -> 1–2 первых предложения обычным текстом."""
-    t = re.sub(r"<[^>]+>", " ", raw or "")
-    t = html.unescape(re.sub(r"\s+", " ", t)).strip()
-    if len(t) <= DESC_MAX:
-        return t
-    cut = t[:DESC_MAX]
-    end = max(cut.rfind(". "), cut.rfind("! "))
-    if end > DESC_MAX // 3:
-        return cut[: end + 1]
-    return cut.rsplit(" ", 1)[0].rstrip(" ,.-–:;") + "…"
 
 
 _TR_FAILED = []
@@ -133,26 +120,36 @@ def price_text(rec):
     return f"{p:.2f} $"
 
 
-def caption(art, rec, title):
-    site = rec.get("site") or {}
-    lines = ["🆕 <b>НОВИНКА</b>", "", f"<b>{esc(title)}</b>", ""]
-    desc = clean_text(site.get("desc_uk"))
-    if desc:
-        lines += [esc(desc), ""]
-    specs = [(k, v) for k, v in (site.get("specs") or []) if k and v][:MAX_SPECS_IN_POST]
-    for k, v in specs:
-        lines.append(f"▫️ {esc(k)}: {esc(v)}")
-    if rec.get("box"):
-        lines.append(f"📦 В ящику: {rec['box']} шт.")
-    lines.append(f"🔖 Артикул: {esc(art)}")
-    lines += ["", f"💰 <b>Ціна: {price_text(rec)}</b> (опт, за 1 шт.)", "",
-              "✅ Мінімальна сума замовлення — від 100$"]
+# Призывы внизу поста: по одному на каждый пост дня (1-й — в 08:00, 2-й — в 10:24 и т.д.)
+CALLS_UA = [
+    "🛒 Збирайте будь-які товари в кошик: головне, щоб сума від 100$ 🛒",
+    "🎯 Мікс-замовлення: обирайте будь-які товари, разом від 100$ 🎯",
+    "✅ Мінімум лише 100$ на весь кошик: комбінуйте будь-які товари з каталогу ✅",
+    "🔥 Замовляйте що завгодно: будь-які товари в кошику на суму від 100$ 🔥",
+    "📦 Не обов'язково багато одного товару: збирайте мікс з будь-яких позицій, головне від 100$ в кошику 📦",
+    "💥 Беріть різне в одне замовлення: будь-які товари, головне від 100$ у кошику 💥",
+]
+
+
+def caption(art, rec, title, n=0):
+    """Пост: только название (укр.), цена и призыв №n. Описания нет."""
+    lines = ["🆕 <b>НОВИНКА</b>", "", f"<b>{esc(title)}</b>", "",
+             f"💰 <b>Ціна: {price_text(rec)}</b> (опт, за 1 шт.)", "",
+             f"<b>{esc(CALLS_UA[n % len(CALLS_UA)])}</b>"]
     return "\n".join(lines)[:1024]
 
 
+def catalog_url():
+    """Кнопка «Весь каталог»: та же страница Telegraph, что и в ночных постах (data/catalog_page.json)."""
+    return feed.load_json(feed.DATA / "catalog_page.json", {}).get("url") or CATALOG_URL
+
+
 def keyboard(link):
-    return {"inline_keyboard": [[{"text": "🛒 Замовити", "url": ORDER_URL},
-                                 {"text": "🌐 Перейти на сайт", "url": link or SITE_URL}]]}
+    rows = [[{"text": "🛒 Замовити", "url": ORDER_URL},
+             {"text": "🌐 Перейти на сайт", "url": link or SITE_URL}]]
+    if catalog_url():
+        rows.append([{"text": "📚 Весь каталог", "url": catalog_url()}])
+    return {"inline_keyboard": rows}
 
 
 def bot_call(token, method, fields, photo=None):
@@ -246,12 +243,14 @@ def main():
         return
     p = prom.get(art) or {}
     link = prom_api.product_link(p, S.PROM_SHOP_URL, feed.short_name(rec["name"])) if p.get("id") else ""
-    text = caption(art, rec, title)
+    n = DAILY_TIMES.index(slot) if (slot and not now_mode) else len(slots_done)
+    text = caption(art, rec, title, n)
     photo = photo_of(rec)
     print("\n----- ПОСТ -----")
     print(f"Фото: {photo.name}")
     print(text)
-    print(f"Кнопки: [🛒 Замовити → {ORDER_URL}]  [🌐 Перейти на сайт → {link or SITE_URL}]")
+    print(f"Кнопки: [🛒 Замовити → {ORDER_URL}]  [🌐 Перейти на сайт → {link or SITE_URL}]"
+          f"\n        [📚 Весь каталог → {catalog_url()}]")
     print("----------------\n")
     if len(goods) > 1:
         print("Следующие в очереди: " + ", ".join(goods[1:6]))
