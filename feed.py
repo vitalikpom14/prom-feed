@@ -234,6 +234,7 @@ def update_catalog(catalog, items, source, added=None):
                 upd += 1
         if rec.get("name") != it["name"]:
             rec["name_uk"] = None  # название изменилось — перевести заново
+            rec["name_ru"] = None
         site = rec.get("site")
         if site and site.get("found") and site.get("in_stock") is False:
             # товар снова в файле поставщика, а на сайте был «нет в наличии» —
@@ -256,28 +257,93 @@ def update_catalog(catalog, items, source, added=None):
 
 # ---------------------------------------------------------------- перевод
 
+_UK_LETTERS = re.compile(r"[іїєґІЇЄҐ]")
+
+
+def is_uk(text):
+    """Название написано по-украински (есть буквы і, ї, є, ґ)."""
+    return bool(_UK_LETTERS.search(text or ""))
+
+
+try:  # ручные названия: names_manual.py рядом с feed.py (артикул -> (рус, укр))
+    from names_manual import NAMES as MANUAL_NAMES
+except Exception:  # noqa: BLE001
+    MANUAL_NAMES = {}
+
+
+def names_for(art, rec):
+    """Полные названия (рус, укр). Порядок: ручные -> сайт поставщика -> перевод -> как у поставщика.
+    Украинского может не быть (None), если перевод ещё не удался."""
+    man_ru, man_uk = MANUAL_NAMES.get(art, ("", ""))
+    site = rec.get("site") or {}
+    src = rec["name"]
+    ru = man_ru or rec.get("name_ru") or src
+    uk = man_uk or site.get("name_uk") or rec.get("name_uk") or (src if is_uk(src) else None)
+    return ru, uk
+
+
+class _Translator:
+    """Перевод названий: сначала Google, если не пускает — MyMemory. С паузой между запросами."""
+
+    def __init__(self, src, dst):
+        from deep_translator import GoogleTranslator, MyMemoryTranslator
+        codes = {"ru": "ru-RU", "uk": "uk-UA"}
+        self.engines = [lambda: GoogleTranslator(source=src, target=dst),
+                        lambda: MyMemoryTranslator(source=codes[src], target=codes[dst])]
+        self.tr = self.engines.pop(0)()
+        self.fails = 0
+
+    def __call__(self, text):
+        import time
+        while True:
+            try:
+                time.sleep(0.7)
+                res = self.tr.translate(text)
+                if res and res.strip() and res.strip() != text.strip():
+                    return res.strip()
+                raise ValueError("пустой перевод")
+            except Exception as e:  # noqa: BLE001
+                self.fails += 1
+                if self.engines:  # пробуем другой сервис
+                    print(f"  ! {type(self.tr).__name__} не перевёл ({str(e)[:80]}), пробую другой сервис")
+                    self.tr = self.engines.pop(0)()
+                    continue
+                raise
+
+
 def translate_missing(catalog):
     if not S.TRANSLATE_UK:
         return
-    todo = [r for r in catalog.values() if not r.get("name_uk")]
-    if not todo:
+    # переводим только то, чего нет ни в ручных названиях, ни на сайте поставщика
+    todo = [(a, r) for a, r in catalog.items() if names_for(a, r)[1] is None]
+    todo_ru = [(a, r) for a, r in catalog.items()
+               if is_uk(r["name"]) and not r.get("name_ru") and not MANUAL_NAMES.get(a, ("",))[0]]
+    if not todo and not todo_ru:
         return
-    try:
-        from deep_translator import GoogleTranslator
-        tr = GoogleTranslator(source="ru", target="uk")
-    except Exception as e:  # noqa: BLE001
-        print(f"  ! перевод недоступен: {e}")
-        return
-    ok = 0
-    for rec in todo:
+    ok = ok_ru = 0
+    for jobs, src, dst, key in ((todo, "ru", "uk", "name_uk"), (todo_ru, "uk", "ru", "name_ru")):
+        if not jobs:
+            continue
         try:
-            text = short_name(rec["name"])
-            rec["name_uk"] = tr.translate(text)
-            ok += 1
+            tr = _Translator(src, dst)
         except Exception as e:  # noqa: BLE001
-            print(f"  ! не перевёл «{rec['name'][:30]}…»: {e}")
-            break  # сервис недоступен — попробуем завтра
-    print(f"  переведено названий: {ok}")
+            print(f"  ! перевод недоступен: {e}")
+            return
+        for art, rec in jobs:
+            try:
+                rec[key] = tr(short_name(rec["name"]))
+                if key == "name_uk":
+                    ok += 1
+                else:
+                    ok_ru += 1
+            except Exception as e:  # noqa: BLE001
+                print(f"  ! не перевёл «{rec['name'][:30]}…» ({src}->{dst}): {str(e)[:120]}")
+                break  # все сервисы не пускают — попробуем следующей ночью
+    left = [a for a, r in catalog.items() if names_for(a, r)[1] is None]
+    print(f"  переведено названий: на укр. {ok}, на рус. {ok_ru}")
+    if left:
+        print(f"  ВНИМАНИЕ: без украинского названия {len(left)} товаров (впишите в names_manual.py): "
+              + ", ".join(left[:20]))
 
 
 # ----------------------------------------------------------- файл для Prom
@@ -441,9 +507,9 @@ def build_rows(catalog):
         site = r.get("site") or {}
         if _out_of_stock_drop(r, art, stale or site.get("in_stock") is False, today):
             continue  # давно нет в наличии — убираем из файла для Prom
-        name = short_name(r["name"])
-        # украинское название: с сайта поставщика (точное) -> машинный перевод -> русское
-        full_uk = site.get("name_uk") or r.get("name_uk") or r["name"]
+        name_ru, full_uk = names_for(art, r)  # ручные -> сайт -> перевод
+        name = short_name(name_ru)
+        full_uk = full_uk or name_ru  # перевода пока нет — временно русское (повтор следующей ночью)
         name_uk = short_name(full_uk)
         specs = site.get("specs") or []
         box = f"<p>В ящике: {r['box']} шт.</p>" if r.get("box") else ""
@@ -459,7 +525,7 @@ def build_rows(catalog):
                     + (f"<p>{spec_ru}</p>" if spec_ru else ""))
         notes_uk = (_min_note(S.MIN_SUM_NOTE_UK) + (f"<p>{pay_uk}</p>" if pay_uk else "")
                     + (f"<p>{spec_uk}</p>" if spec_uk else ""))
-        desc = f"{notes_ru}{video}<p>{r['name']}</p>{d_ru}{box}"
+        desc = f"{notes_ru}{video}<p>{name_ru}</p>{d_ru}{box}"
         desc_uk = f"{notes_uk}{video}<p>{full_uk}</p>{d_uk}{box_uk}"
         photos = list(r.get("images", [])) + list(site.get("images", []))
         brand = site.get("brand") or _spec(specs, r"^(виробник|производитель|бренд|торгова марка|торговая марка|brand)$")
@@ -473,7 +539,7 @@ def build_rows(catalog):
                 art,
                 name,
                 name_uk,
-                _keywords(r["name"], site.get("name_ru"), *(site.get("tags_ru") or [])),
+                _keywords(name_ru, site.get("name_ru"), *(site.get("tags_ru") or [])),
                 _keywords(full_uk, *(site.get("tags_uk") or [])),
                 desc,
                 desc_uk,

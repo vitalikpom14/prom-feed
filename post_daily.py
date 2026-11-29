@@ -59,10 +59,9 @@ def due_slot(now):
 _TR_FAILED = []
 
 
-def name_uk(rec):
-    """Украинское название: с сайта поставщика -> уже переведённое -> перевод сейчас. Нет — None."""
-    site = rec.get("site") or {}
-    n = site.get("name_uk") or rec.get("name_uk")
+def name_uk(rec, art=""):
+    """Украинское название: ручное/с сайта поставщика -> уже переведённое -> перевод сейчас. Нет — None."""
+    n = feed.names_for(art, rec)[1]
     if n:
         return feed.short_name(n)
     if _TR_FAILED:
@@ -234,7 +233,7 @@ def main():
 
     art = rec = title = None
     for a in goods:
-        title = name_uk(catalog[a])
+        title = name_uk(catalog[a], a)
         if title:
             art, rec = a, catalog[a]
             break

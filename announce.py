@@ -372,7 +372,7 @@ def main():
         photos = list(rec.get("images", [])) + list((rec.get("site") or {}).get("images", []))
         rows.append({
             "article": art,
-            "name": feed.short_name(rec["name"]),
+            "name": feed.short_name(feed.names_for(art, rec)[0]),
             "box": rec.get("box"),
             "price": feed.sell_price(rec["price"]),
             "link": prom_api.product_link(prom[art], S.PROM_SHOP_URL, feed.short_name(rec["name"])),
