@@ -1,0 +1,282 @@
+"""Ежедневные посты с НОВИНКАМИ в ваш Telegram-канал: фото, короткое описание (укр.), цена.
+
+6 постов в день, по одному товару, в часы из DAILY_TIMES (по Киеву).
+Каждый товар публикуется только один раз (список — data/daily_posted.json).
+Ночная отправка файлов (announce.py) этим скриптом НЕ затрагивается.
+
+Запуск:
+  python post_daily.py             — по расписанию: опубликовать товар, если сейчас время слота
+  python post_daily.py --now       — опубликовать один товар сразу (ручной запуск)
+  python post_daily.py --dry-run   — ничего не отправлять и не запоминать, только показать пост
+"""
+import html
+import json
+import os
+import re
+import sys
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import feed
+import prom_api
+import settings as S
+
+# ===================== НАСТРОЙКИ (менять только справа от «=») =====================
+DAILY_POSTS_ENABLED = True                     # False — выключить ежедневные посты
+# Время постов по Киеву. Если меняете — поменяйте и строки cron в daily_posts.yml.
+DAILY_TIMES = ["08:00", "10:24", "12:48", "15:12", "17:36", "20:00"]
+# «Новинка» = товар появился у поставщика не раньше, чем столько дней назад.
+NEW_DAYS = 30
+# Если новинок нет: False — не постить; True — взять любой товар в наличии (ещё не постили).
+FALLBACK_ANY_IN_STOCK = False
+ORDER_URL = "https://t.me/vitalikpom"          # кнопка «Замовити»
+SITE_URL = "https://vorotila-opt.com.ua"       # кнопка «Перейти на сайт» (если ссылки на товар нет)
+MAX_SPECS_IN_POST = 4                          # сколько характеристик показать
+DESC_MAX = 300                                 # длина короткого описания (символов)
+# ================================================================================
+
+KYIV = ZoneInfo("Europe/Kyiv")
+POSTED_FILE = feed.DATA / "daily_posted.json"
+LATE_MINUTES = 100   # GitHub запускает по расписанию с опозданием — слот ещё «живой» столько минут
+
+
+def esc(t):
+    return html.escape(str(t), quote=False)
+
+
+def due_slot(now):
+    """Какой слот (время из DAILY_TIMES) наступил не позже LATE_MINUTES минут назад, иначе None."""
+    best = None
+    for t in DAILY_TIMES:
+        h, m = map(int, t.split(":"))
+        slot = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        if slot <= now < slot + timedelta(minutes=LATE_MINUTES):
+            best = t
+    return best
+
+
+def clean_text(raw):
+    """HTML-описание поставщика -> 1–2 первых предложения обычным текстом."""
+    t = re.sub(r"<[^>]+>", " ", raw or "")
+    t = html.unescape(re.sub(r"\s+", " ", t)).strip()
+    if len(t) <= DESC_MAX:
+        return t
+    cut = t[:DESC_MAX]
+    end = max(cut.rfind(". "), cut.rfind("! "))
+    if end > DESC_MAX // 3:
+        return cut[: end + 1]
+    return cut.rsplit(" ", 1)[0].rstrip(" ,.-–:;") + "…"
+
+
+_TR_FAILED = []
+
+
+def name_uk(rec):
+    """Украинское название: с сайта поставщика -> уже переведённое -> перевод сейчас. Нет — None."""
+    site = rec.get("site") or {}
+    n = site.get("name_uk") or rec.get("name_uk")
+    if n:
+        return feed.short_name(n)
+    if _TR_FAILED:
+        return None
+    try:
+        from deep_translator import GoogleTranslator
+        n = GoogleTranslator(source="ru", target="uk").translate(feed.short_name(rec["name"]))
+        rec["name_uk"] = n  # только в памяти; catalog.json не трогаем
+        return feed.short_name(n) if n else None
+    except Exception as e:  # noqa: BLE001
+        _TR_FAILED.append(1)  # сервис перевода недоступен — больше не пробуем в этот запуск
+        print(f"  ! перевод недоступен ({type(e).__name__}) — берём товары с готовым укр. названием")
+        return None
+
+
+def in_stock(rec):
+    site = rec.get("site") or {}
+    if site.get("in_stock") is False or rec.get("out_since") or rec.get("dropped"):
+        return False
+    if S.STALE_DAYS and rec.get("last_seen"):
+        seen = date.fromisoformat(rec["last_seen"])
+        if (date.today() - seen).days > S.STALE_DAYS:
+            return False
+    return True
+
+
+def photo_of(rec):
+    site = rec.get("site") or {}
+    for fn in list(rec.get("images", [])) + list(site.get("images", [])):
+        p = feed.IMG_DIR / fn
+        if p.exists():
+            return p
+    return None
+
+
+def candidates(catalog, posted, prom, only_new=True):
+    since = (date.today() - timedelta(days=NEW_DAYS)).isoformat()
+    out = []
+    for art, rec in catalog.items():
+        if art in posted or rec.get("price") is None or not in_stock(rec) or not photo_of(rec):
+            continue
+        if prom is not None and art not in prom:
+            continue  # товара (ещё) нет на Prom — подождём
+        if only_new and (rec.get("first_seen") or "") < since:
+            continue
+        out.append(art)
+    # самые свежие — первыми; в один день — по артикулу (большие = новее)
+    out.sort(key=lambda a: (catalog[a].get("first_seen") or "", int(re.sub(r"\D", "", a) or 0)),
+             reverse=True)
+    return out
+
+
+def price_text(rec):
+    p = feed.sell_price(rec["price"])
+    return f"{p:.2f} $"
+
+
+def caption(art, rec, title):
+    site = rec.get("site") or {}
+    lines = ["🆕 <b>НОВИНКА</b>", "", f"<b>{esc(title)}</b>", ""]
+    desc = clean_text(site.get("desc_uk"))
+    if desc:
+        lines += [esc(desc), ""]
+    specs = [(k, v) for k, v in (site.get("specs") or []) if k and v][:MAX_SPECS_IN_POST]
+    for k, v in specs:
+        lines.append(f"▫️ {esc(k)}: {esc(v)}")
+    if rec.get("box"):
+        lines.append(f"📦 В ящику: {rec['box']} шт.")
+    lines.append(f"🔖 Артикул: {esc(art)}")
+    lines += ["", f"💰 <b>Ціна: {price_text(rec)}</b> (опт, за 1 шт.)", "",
+              "✅ Мінімальна сума замовлення — від 100$"]
+    return "\n".join(lines)[:1024]
+
+
+def keyboard(link):
+    return {"inline_keyboard": [[{"text": "🛒 Замовити", "url": ORDER_URL},
+                                 {"text": "🌐 Перейти на сайт", "url": link or SITE_URL}]]}
+
+
+def bot_call(token, method, fields, photo=None):
+    import io
+    import urllib.error
+    import urllib.request
+    import uuid
+    boundary = uuid.uuid4().hex
+    body = io.BytesIO()
+    for k, v in fields.items():
+        body.write(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n".encode())
+        body.write(str(v).encode("utf-8") + b"\r\n")
+    if photo:
+        body.write(f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; "
+                   f"filename=\"{photo.name}\"\r\nContent-Type: image/jpeg\r\n\r\n".encode())
+        body.write(photo.read_bytes() + b"\r\n")
+    body.write(f"--{boundary}--\r\n".encode())
+    req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}", data=body.getvalue(),
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            res = json.load(r)
+    except urllib.error.HTTPError as e:
+        res = json.loads(e.read() or b"{}")
+    if not res.get("ok"):
+        raise SystemExit(f"ОШИБКА бота Telegram ({method}): {res.get('description')}. "
+                         "Проверьте секрет TG_BOT_TOKEN и что бот — админ канала с правом публикации.")
+    return res["result"]
+
+
+def chat_id(channel):
+    channel = channel.strip()
+    for pre in ("https://t.me/", "http://t.me/", "t.me/"):
+        if channel.startswith(pre):
+            channel = "@" + channel[len(pre):].strip("/")
+    if channel.lstrip("-").isdigit():
+        return channel if channel.startswith("-100") else "-100" + channel.lstrip("-")
+    return channel if channel.startswith("@") else "@" + channel
+
+
+def main():
+    dry = "--dry-run" in sys.argv
+    now_mode = "--now" in sys.argv or dry
+    if not DAILY_POSTS_ENABLED:
+        print("Ежедневные посты выключены (DAILY_POSTS_ENABLED = False в post_daily.py)")
+        return
+    now = datetime.now(KYIV)
+    today = now.date().isoformat()
+    posted = feed.load_json(POSTED_FILE, {})
+    slots_done = posted.get("_slots", {}).get(today, [])
+    slot = due_slot(now)
+    print(f"Сейчас по Киеву: {now:%d.%m.%Y %H:%M}")
+    if not now_mode:
+        if not slot:
+            print("Сейчас не время поста (слоты: " + ", ".join(DAILY_TIMES) + "). Выходим.")
+            return
+        if slot in slots_done:
+            print(f"Пост за {slot} уже был сегодня. Выходим.")
+            return
+
+    catalog = feed.load_json(feed.CATALOG_FILE, {})
+    token = os.environ.get("PROM_API_TOKEN", "").strip()
+    prom = None
+    if token:
+        try:
+            prom = prom_api.fetch_products(token)
+            print(f"Товаров на Prom (с артикулом): {len(prom)}")
+        except Exception as e:  # noqa: BLE001
+            print(f"ВНИМАНИЕ: Prom API недоступен ({e}) — берём товары из ночных файлов канала.")
+    if prom is None:  # запасной вариант: уже отправленные ночью = уже есть на Prom
+        announced = feed.load_json(feed.DATA / "announced.json", {})
+        prom = {a: {} for a in announced}
+
+    goods = candidates(catalog, posted, prom)
+    print(f"Новинок в очереди (последние {NEW_DAYS} дн., в наличии, с фото, ещё не постили): {len(goods)}")
+    if not goods and FALLBACK_ANY_IN_STOCK:
+        goods = candidates(catalog, posted, prom, only_new=False)
+        print(f"Новинок нет — запасной вариант, товаров в наличии: {len(goods)}")
+    if not goods:
+        print("Новинок нет — сегодня в этот слот ничего не публикуем.")
+        return
+
+    art = rec = title = None
+    for a in goods:
+        title = name_uk(catalog[a])
+        if title:
+            art, rec = a, catalog[a]
+            break
+    if not art:
+        print("Нет новинок с украинским названием (перевод недоступен) — попробуем в следующий слот.")
+        return
+    p = prom.get(art) or {}
+    link = prom_api.product_link(p, S.PROM_SHOP_URL, feed.short_name(rec["name"])) if p.get("id") else ""
+    text = caption(art, rec, title)
+    photo = photo_of(rec)
+    print("\n----- ПОСТ -----")
+    print(f"Фото: {photo.name}")
+    print(text)
+    print(f"Кнопки: [🛒 Замовити → {ORDER_URL}]  [🌐 Перейти на сайт → {link or SITE_URL}]")
+    print("----------------\n")
+    if len(goods) > 1:
+        print("Следующие в очереди: " + ", ".join(goods[1:6]))
+
+    bot = os.environ.get("TG_BOT_TOKEN", "").strip()
+    channel = os.environ.get("TG_POST_CHANNEL", "").strip()
+    if dry:
+        if bot and channel:
+            ch = bot_call(bot, "getChat", {"chat_id": chat_id(channel)})
+            print(f"Бот видит канал «{ch.get('title')}».")
+        print("Пробный запуск: в канал ничего не отправлено, отметки не сохранены.")
+        return
+    if not bot or not channel:
+        sys.exit("Не заданы секреты TG_BOT_TOKEN и/или TG_POST_CHANNEL.")
+    bot_call(bot, "sendPhoto", {"chat_id": chat_id(channel), "caption": text, "parse_mode": "HTML",
+                                "reply_markup": json.dumps(keyboard(link))}, photo=photo)
+    print(f"Опубликовано: {art}")
+    posted[art] = now.isoformat(timespec="minutes")
+    if slot and not ("--now" in sys.argv):
+        posted.setdefault("_slots", {})[today] = slots_done + [slot]
+    # чистим старые отметки слотов (старше 7 дней)
+    week_ago = (now.date() - timedelta(days=7)).isoformat()
+    posted["_slots"] = {d: v for d, v in posted.get("_slots", {}).items() if d >= week_ago}
+    feed.save_json(POSTED_FILE, posted)
+
+
+if __name__ == "__main__":
+    main()
