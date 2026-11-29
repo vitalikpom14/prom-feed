@@ -326,13 +326,8 @@ def short_name(name):
 
 
 def sell_price(cost):
-    """Цена на Prom: закупка + наценка по ступеням из settings.PRICE_TIERS."""
-    pct = S.PRICE_TIERS[-1][1]
-    for limit, p in S.PRICE_TIERS:
-        if limit is None or cost < limit:
-            pct = p
-            break
-    return money(cost * (1 + pct / 100))
+    """Цена на Prom в грн: цена поставщика ($) × курс × (1 + наценка/100) из settings.py."""
+    return money(cost * S.USD_RATE * (1 + S.MARKUP_PCT / 100))
 
 
 def money(x):
