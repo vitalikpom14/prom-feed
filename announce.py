@@ -291,8 +291,62 @@ def update_catalog_page():
         print(f"ВНИМАНИЕ: не удалось обновить страницу каталога: {e}")
 
 
+def resend_old(dry):
+    """Разовый режим: старые посты с файлами (без кнопок, отправлены с личного аккаунта)
+    отправить заново через бота с новой подписью и кнопками, затем удалить старые."""
+    import re
+    import tempfile
+    from telethon.sessions import StringSession
+    from telethon.sync import TelegramClient
+
+    from telegram_fetch import _resolve_channel
+    if not os.environ.get("TG_BOT_TOKEN", "").strip():
+        raise SystemExit("Для повторной отправки нужен секрет TG_BOT_TOKEN (ключ бота).")
+    with TelegramClient(StringSession(os.environ["TG_SESSION"]), int(os.environ["TG_API_ID"]),
+                        os.environ["TG_API_HASH"]) as client:
+        ch = _resolve_channel(client, os.environ["TG_POST_CHANNEL"])
+        old = []
+        for msg in client.iter_messages(ch, limit=3000):
+            name = getattr(getattr(msg, "file", None), "name", None) or ""
+            m = re.match(r"(?:Новые_товары|Товары)_(\d{4}-\d{2}-\d{2})", name)
+            if m and not msg.reply_markup:
+                old.append((msg, name, m.group(1)))
+        old.sort(key=lambda x: x[0].id)  # от старых к новым, как были в канале
+        print(f"Старых постов с файлами (без кнопок): {len(old)}")
+        for msg, name, _ in old:
+            print(f"  {msg.id}: {name}")
+        if not old:
+            return
+        if dry:
+            print("Пробный запуск: ничего не отправлено и не удалено.")
+            return
+        tmp = Path(tempfile.mkdtemp())
+        ready = []
+        for msg, name, d in old:
+            path = tmp / name
+            client.download_media(msg, file=str(path))
+            cm = re.search(r"(\d+)\s*шт", msg.message or "")
+            if cm:
+                count = int(cm.group(1))
+            else:
+                from openpyxl import load_workbook
+                count = sum(1 for r in load_workbook(path).active.iter_rows(min_col=1, max_col=1, values_only=True)
+                            if r[0] and str(r[0]).strip() not in ("Артикул",) and len(str(r[0])) < 20)
+            ready.append((path, html_caption(count, d)))
+        if not feed.load_json(CATALOG_PAGE_FILE, {}).get("url"):
+            update_catalog_page()  # чтобы кнопка «Весь каталог» уже была в новых постах
+        send_bot(ready)  # сначала новые посты — если что-то сломается, старые останутся
+        client.delete_messages(ch, [m.id for m, _, _ in old])
+        print(f"Удалено старых постов: {len(old)}")
+    update_catalog_page()
+    print("Готово: файлы отправлены заново через бота.")
+
+
 def main():
     dry = "--dry-run" in sys.argv
+    if "--resend-all" in sys.argv:
+        resend_old(dry)
+        return
     if not S.ANNOUNCE_TO_TELEGRAM:
         print("Отправка в канал выключена в settings.py")
         return
