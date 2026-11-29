@@ -30,6 +30,8 @@ STATE_FILE = DATA / "state.json"
 
 FEED_NAME = "prom_import.xlsx"
 LAST_FEED_COUNT = 0  # сколько товаров в последнем собранном файле (для отчёта)
+# Итоги автоочистки за запуск (для отчёта): убраны из фида / вернулись / защита не дала опубликовать
+FEED_REPORT = {"dropped": [], "returned": [], "guard": ""}
 
 
 def base_url():
@@ -232,6 +234,11 @@ def update_catalog(catalog, items, source, added=None):
                 upd += 1
         if rec.get("name") != it["name"]:
             rec["name_uk"] = None  # название изменилось — перевести заново
+        site = rec.get("site")
+        if site and site.get("found") and site.get("in_stock") is False:
+            # товар снова в файле поставщика, а на сайте был «нет в наличии» —
+            # проверить сайт в этот же запуск, не дожидаясь обычных 3 дней
+            site["checked"] = "2000-01-01"
         rec.update(name=it["name"], price=it["price"], box=it["box"],
                    last_seen=today, source=source)
         if it["images"]:  # новые фото заменяют старые; нет фото — оставляем прежние
@@ -399,10 +406,33 @@ def _min_note(text):
     return f"<p><strong>{text}</strong></p>" if text else ""
 
 
+def _out_of_stock_drop(r, art, unavailable, today):
+    """Автоочистка. Запоминает, с какого дня товара нет в наличии (out_since).
+    True = товара нет дольше OUT_OF_STOCK_DROP_DAYS дней подряд -> в фид не включать.
+    Товар снова в наличии -> дата стирается, отсчёт при следующем отсутствии начнётся заново."""
+    if not unavailable:
+        if r.pop("out_since", None) and r.pop("dropped", None):
+            FEED_REPORT["returned"].append(art)
+        return False
+    r.setdefault("out_since", today.isoformat())
+    days = getattr(S, "OUT_OF_STOCK_DROP_DAYS", 0)
+    if not days:
+        r.pop("dropped", None)
+        return False
+    since = datetime.strptime(r["out_since"], "%Y-%m-%d").date()
+    if (today - since).days < days:
+        return False
+    if not r.get("dropped"):
+        r["dropped"] = today.isoformat()
+        FEED_REPORT["dropped"].append(art)
+    return True
+
+
 def build_rows(catalog):
     base = base_url()
     today = date.today()
     rows = []
+    FEED_REPORT["dropped"], FEED_REPORT["returned"] = [], []
     for art in sorted(catalog, key=lambda a: (-int(re.sub(r"\D", "", a) or 0), a)):
         r = catalog[art]
         if r.get("price") is None:
@@ -413,8 +443,10 @@ def build_rows(catalog):
         if S.STALE_DAYS:
             seen = datetime.strptime(r["last_seen"], "%Y-%m-%d").date()
             stale = (today - seen).days > S.STALE_DAYS
-        name = short_name(r["name"])
         site = r.get("site") or {}
+        if _out_of_stock_drop(r, art, stale or site.get("in_stock") is False, today):
+            continue  # давно нет в наличии — убираем из файла для Prom
+        name = short_name(r["name"])
         # украинское название: с сайта поставщика (точное) -> машинный перевод -> русское
         full_uk = site.get("name_uk") or r.get("name_uk") or r["name"]
         name_uk = short_name(full_uk)
@@ -473,6 +505,37 @@ def build_rows(catalog):
     return rows
 
 
+def _published_count(state):
+    """Сколько товаров в уже опубликованном файле для Prom."""
+    if "feed_count" in state:
+        return state["feed_count"]
+    target = DOCS / FEED_NAME
+    if not target.exists():
+        return 0
+    try:
+        return max(openpyxl.load_workbook(target, read_only=True).active.max_row - 1, 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def guard_ok(rows, state):
+    """Защита: новый файл пустой или товаров стало меньше чем FEED_GUARD_PERCENT %
+    от прошлого раза — такой файл не публикуем, на Prom остаётся прежний."""
+    FEED_REPORT["guard"] = ""
+    pct = getattr(S, "FEED_GUARD_PERCENT", 50)
+    prev = _published_count(state)
+    if not pct or not prev:
+        return True
+    if len(rows) == 0 or len(rows) * 100 < prev * pct:
+        FEED_REPORT["guard"] = (
+            f"в новом файле {len(rows)} товаров, а было {prev}. Файл для Prom НЕ обновлён, "
+            f"на Prom остался прежний. Если так и должно быть — поставьте FEED_GUARD_PERCENT = 0 "
+            f"в settings.py на один запуск, потом верните 50.")
+        print("! ЗАЩИТА: " + FEED_REPORT["guard"])
+        return False
+    return True
+
+
 def write_feed(rows, state):
     digest = hashlib.md5(json.dumps(rows, ensure_ascii=False).encode()).hexdigest()
     target = DOCS / FEED_NAME
@@ -490,6 +553,7 @@ def write_feed(rows, state):
     DOCS.mkdir(exist_ok=True)
     wb.save(target)
     state["feed_hash"] = digest
+    state["feed_count"] = len(rows)
     state["feed_updated"] = datetime.now().strftime("%Y-%m-%d %H:%M")
     return True
 
@@ -532,13 +596,25 @@ def process_files(paths):
     enrich.run(catalog, IMG_DIR, _to_jpeg, safe_name)
     translate_missing(catalog)
     rows = build_rows(catalog)
-    save_json(CATALOG_FILE, catalog)  # после build_rows: там проставляется feed_date
     global LAST_FEED_COUNT
-    LAST_FEED_COUNT = len(rows)
-    changed = write_feed(rows, state)
-    write_index(len(rows), state)
+    if guard_ok(rows, state):
+        LAST_FEED_COUNT = len(rows)
+        changed = write_feed(rows, state)
+        state["feed_count"] = len(rows)
+        write_index(len(rows), state)
+    else:
+        LAST_FEED_COUNT = _published_count(state)
+        changed = False
+        for art in FEED_REPORT["dropped"]:  # файл не опубликован — эти товары на деле не убраны
+            catalog[art].pop("dropped", None)
+        FEED_REPORT["dropped"] = []
+    save_json(CATALOG_FILE, catalog)  # после build_rows: там проставляется feed_date и out_since
+    if FEED_REPORT["dropped"]:
+        print(f"Убрано из фида (нет в наличии дольше {S.OUT_OF_STOCK_DROP_DAYS} дн.): {len(FEED_REPORT['dropped'])}")
+    if FEED_REPORT["returned"]:
+        print(f"Вернулись в фид (снова в наличии): {len(FEED_REPORT['returned'])}")
     save_json(STATE_FILE, state)
-    print(f"Итого в фиде: {len(rows)} товаров. Файл {'обновлён' if changed else 'без изменений'}.")
+    print(f"Итого в фиде: {LAST_FEED_COUNT} товаров. Файл {'обновлён' if changed else 'без изменений'}.")
     return total_new, total_upd
 
 

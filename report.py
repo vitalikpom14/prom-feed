@@ -12,6 +12,14 @@ def _list(arts, limit=15):
     return s + (f" и ещё {len(arts) - limit}" if len(arts) > limit else "")
 
 
+def _feed_report():
+    try:
+        import feed
+        return feed.FEED_REPORT
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def build(new_count, upd_count, site, feed_count, error=""):
     lines = [f"Отчёт робота, {date.today():%d.%m.%Y}"]
     if error:
@@ -29,6 +37,14 @@ def build(new_count, upd_count, site, feed_count, error=""):
         lines.append(f"✅ Снова в наличии: {len(site['back_in_stock'])} — {_list(site['back_in_stock'])}")
     if site.get("not_found"):
         lines.append(f"🔍 Не нашлись на сайте: {len(site['not_found'])} — {_list(site['not_found'])}")
+    fr = _feed_report()
+    if fr.get("dropped"):
+        lines.append(f"🗑 Убраны из файла для Prom (нет в наличии {getattr(S, 'OUT_OF_STOCK_DROP_DAYS', 0)}+ дней): "
+                     f"{len(fr['dropped'])} — {_list(fr['dropped'])}")
+    if fr.get("returned"):
+        lines.append(f"♻️ Вернулись в файл для Prom: {len(fr['returned'])} — {_list(fr['returned'])}")
+    if fr.get("guard"):
+        lines.append(f"🛑 ЗАЩИТА ФИДА: {fr['guard']}")
     if site.get("blocked"):
         lines.append(f"⚠️ Сайт поставщика не пустил робота ({site['blocked']}). Повторим следующей ночью.")
     if site.get("errors"):
@@ -39,11 +55,12 @@ def build(new_count, upd_count, site, feed_count, error=""):
 def is_news(new_count, upd_count, site, error=""):
     return bool(error or new_count or upd_count or site.get("first_found") or site.get("changed")
                 or site.get("out_of_stock") or site.get("back_in_stock") or site.get("not_found")
-                or site.get("blocked") or site.get("errors"))
+                or site.get("blocked") or site.get("errors")
+                or any(_feed_report().get(k) for k in ("dropped", "returned", "guard")))
 
 
 def is_problem(site, error=""):
-    return bool(error or site.get("blocked") or site.get("errors"))
+    return bool(error or site.get("blocked") or site.get("errors") or _feed_report().get("guard"))
 
 
 def maybe_send(new_count, upd_count, site, feed_count, error=""):
