@@ -214,6 +214,21 @@ def send(files_and_captions):
 CATALOG_PAGE_FILE = feed.DATA / "catalog_page.json"
 CATALOG_PAGE_TITLE = "VOROTILA — весь каталог"
 CATALOG_LINE_UA = "Надходження товару: {date}"
+# Баннер вверху страницы «Весь каталог»: файл banner.png в корне репозитория.
+# Нет файла — страница без баннера. Можно вписать свою ссылку на картинку в BANNER_URL.
+BANNER_FILE = ROOT / "banner.png"
+BANNER_URL = ""
+
+
+def banner_url():
+    if BANNER_URL:
+        return BANNER_URL
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if not repo or not BANNER_FILE.exists():
+        return ""
+    import hashlib
+    v = hashlib.md5(BANNER_FILE.read_bytes()).hexdigest()[:8]  # новая картинка — новая ссылка
+    return f"https://raw.githubusercontent.com/{repo}/main/banner.png?v={v}"
 
 
 def _telegraph(method, params):
@@ -266,7 +281,10 @@ def update_catalog_page():
     try:
         page = feed.load_json(CATALOG_PAGE_FILE, {})
         posts = _channel_file_posts() if os.environ.get("TG_SESSION") else []
-        content = [{"tag": "p", "children": ["Усі файли з товарами нашого каналу. Найсвіжіші — зверху."]}]
+        content = []
+        if banner_url():
+            content.append({"tag": "figure", "children": [{"tag": "img", "attrs": {"src": banner_url()}}]})
+        content.append({"tag": "p", "children": ["Усі файли з товарами нашого каналу. Найсвіжіші — зверху."]})
         per_day = {}
         for d, _ in posts:
             per_day[d] = per_day.get(d, 0) + 1
@@ -388,6 +406,8 @@ def main():
     if not dry and not feed.load_json(CATALOG_PAGE_FILE, {}).get("url"):
         update_catalog_page()  # первый раз: создать страницу, чтобы кнопка «Весь каталог» уже работала
     if not rows:
+        if not dry:
+            update_catalog_page()  # новых нет — всё равно обновить страницу (баннер, тексты)
         return
 
     OUT_DIR.mkdir(exist_ok=True)
