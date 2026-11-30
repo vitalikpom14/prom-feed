@@ -31,7 +31,8 @@ def notes():
                         getattr(S, "SPECIAL_PRICE_NOTE_RU", "")) if x]
 
 
-def build_xlsx(rows, path):
+def build_xlsx(rows, path, small=False):
+    """small=True — фото меньше и в JPEG (для большого файла «Весь каталог»)."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Новые товары"
@@ -59,9 +60,12 @@ def build_xlsx(rows, path):
         ws[f"F{i}"].font = Font(color="0563C1", underline="single")
         if r["photo"] and r["photo"].exists():
             im = Image.open(r["photo"])
-            im.thumbnail((120, 120))
+            im.thumbnail((100, 100) if small else (120, 120))
             buf = io.BytesIO()
-            im.save(buf, "PNG")
+            if small:
+                im.convert("RGB").save(buf, "JPEG", quality=70)
+            else:
+                im.save(buf, "PNG")
             buf.seek(0)
             xi = XLImage(buf)
             ws.add_image(xi, f"C{i}")
@@ -284,6 +288,10 @@ def update_catalog_page():
         content = []
         if banner_url():
             content.append({"tag": "figure", "children": [{"tag": "img", "attrs": {"src": banner_url()}}]})
+        if FULL.get("url"):
+            content.append({"tag": "p", "children": [{"tag": "b", "children": [
+                {"tag": "a", "attrs": {"href": FULL["url"]},
+                 "children": [f"📦 Весь каталог одним файлом — {FULL['count']} товарів у наявності"]}]}]})
         content.append({"tag": "p", "children": ["Усі файли з товарами нашого каналу. Найсвіжіші — зверху."]})
         per_day = {}
         for d, _ in posts:
@@ -360,6 +368,55 @@ def resend_old(dry):
     print("Готово: файлы отправлены заново через бота.")
 
 
+FULL_NAME = "vorotila_catalog.xlsx"   # файл «Весь каталог» на GitHub Pages (папка docs)
+FULL = {}  # {"url": …, "count": …} — для страницы «Весь каталог»
+
+
+def row_for(art, rec, prom):
+    photos = list(rec.get("images", [])) + list((rec.get("site") or {}).get("images", []))
+    return {
+        "article": art,
+        "name": feed.short_name(feed.names_for(art, rec)[0]),
+        "box": rec.get("box"),
+        "price": feed.sell_price(rec["price"]),
+        "link": prom_api.product_link(prom[art], S.PROM_SHOP_URL, feed.short_name(rec["name"])),
+        "photo": feed.IMG_DIR / photos[0] if photos else None,
+        "source": rec.get("source") or "",
+        "first_seen": rec.get("first_seen") or "",
+    }
+
+
+def _in_stock(rec):
+    site = rec.get("site") or {}
+    return not (site.get("in_stock") is False or rec.get("out_since") or rec.get("dropped"))
+
+
+def write_full_catalog(catalog, prom, dry):
+    """Один файл со всеми товарами в наличии, которые уже есть на Prom (свежие сверху).
+    Лежит в docs/ (GitHub Pages), ссылка — первой строкой на странице «Весь каталог»."""
+    import hashlib
+    import json
+    arts = [a for a, r in catalog.items() if a in prom and r.get("price") is not None and _in_stock(r)]
+    arts.sort(key=lambda a: (catalog[a].get("first_seen") or "",
+                             int("".join(ch for ch in a if ch.isdigit()) or 0)), reverse=True)
+    rows = [row_for(a, catalog[a], prom) for a in arts]
+    FULL.update(url=f"{feed.base_url()}/{FULL_NAME}", count=len(rows))
+    print(f"Файл «Весь каталог»: {len(rows)} товаров в наличии")
+    if dry or not rows:
+        return
+    digest = hashlib.md5(json.dumps([(r["article"], r["name"], r["price"], r["link"]) for r in rows],
+                                    ensure_ascii=False).encode()).hexdigest()
+    state = feed.load_json(CATALOG_PAGE_FILE, {})
+    target = feed.DOCS / FULL_NAME
+    if state.get("full_hash") == digest and target.exists():
+        return  # ничего не поменялось — файл не пересобираем
+    feed.DOCS.mkdir(exist_ok=True)
+    build_xlsx(rows, target, small=True)
+    state = feed.load_json(CATALOG_PAGE_FILE, {})
+    state["full_hash"] = digest
+    feed.save_json(CATALOG_PAGE_FILE, state)
+
+
 def main():
     dry = "--dry-run" in sys.argv
     if "--resend-all" in sys.argv:
@@ -387,22 +444,23 @@ def main():
         since = getattr(S, "ANNOUNCE_FROM_DATE", "")
         if since and (rec.get("first_seen") or "") < since:
             continue
-        photos = list(rec.get("images", [])) + list((rec.get("site") or {}).get("images", []))
-        rows.append({
-            "article": art,
-            "name": feed.short_name(feed.names_for(art, rec)[0]),
-            "box": rec.get("box"),
-            "price": feed.sell_price(rec["price"]),
-            "link": prom_api.product_link(prom[art], S.PROM_SHOP_URL, feed.short_name(rec["name"])),
-            "photo": feed.IMG_DIR / photos[0] if photos else None,
-            "source": rec.get("source") or "",
-        })
+        rows.append(row_for(art, rec, prom))
     since = getattr(S, "ANNOUNCE_FROM_DATE", "")
     if since:
         print(f"Отсечка по дате: только товары, появившиеся в канале с {since}")
     waiting = len([a for a in catalog if a not in announced and a not in prom
                    and (not since or (catalog[a].get("first_seen") or "") >= since)])
     print(f"Новых товаров, уже появившихся на Prom: {len(rows)}. Ещё не появились на Prom: {waiting}")
+    write_full_catalog(catalog, prom, dry)
+    per_night = getattr(S, "ANNOUNCE_FILES_PER_NIGHT", 0)
+    if per_night and announced and len(rows) > per_night * S.ANNOUNCE_MAX_PER_FILE:
+        # новинок много (например, сразу сотни с сайта) — в канал по per_night файлов за ночь:
+        # сначала товары из Telegram-канала поставщика, потом с сайта; внутри — самые свежие
+        rows.sort(key=lambda r: r["first_seen"], reverse=True)
+        rows.sort(key=lambda r: r["source"].startswith("сайт"))
+        later = len(rows) - per_night * S.ANNOUNCE_MAX_PER_FILE
+        rows = rows[: per_night * S.ANNOUNCE_MAX_PER_FILE]
+        print(f"Сегодня в канал: {len(rows)}, остальные {later} — в следующие ночи")
     if not dry and not feed.load_json(CATALOG_PAGE_FILE, {}).get("url"):
         update_catalog_page()  # первый раз: создать страницу, чтобы кнопка «Весь каталог» уже работала
     if not rows:
@@ -425,6 +483,9 @@ def main():
         groups = {}
         for r in rows:
             groups.setdefault(r["source"], []).append(r)
+        if per_night and len(groups) > per_night:
+            # файлов было бы больше, чем можно за ночь — собираем всё в файлы по ANNOUNCE_MAX_PER_FILE
+            groups = {k: rows[i:i + n] for k, i in enumerate(range(0, len(rows), n))}
         for k, (src, chunk) in enumerate(groups.items(), 1):
             suffix = f"_{k}" if len(groups) > 1 else ""
             outgoing.append((f"Новые_товары_{today}{suffix}", chunk))

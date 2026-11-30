@@ -20,11 +20,27 @@ def _feed_report():
         return {}
 
 
+def _site_source_report():
+    try:
+        import site_source
+        return site_source.REPORT
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def build(new_count, upd_count, site, feed_count, error=""):
     lines = [f"Отчёт робота, {date.today():%d.%m.%Y}"]
     if error:
         lines.append(f"⚠️ ОШИБКА: {error}")
     lines.append(f"Новых товаров из канала поставщика: {new_count}, обновлено: {upd_count}")
+    ss = _site_source_report()
+    if ss.get("added") or ss.get("error") or ss.get("skipped_manual"):
+        lines.append(f"🌐 Новых товаров с сайта поставщика («Новинки»/категории): {len(ss.get('added') or [])}"
+                     + (f" — {_list(ss['added'])}" if ss.get("added") else ""))
+        if ss.get("skipped_manual"):
+            lines.append(f"   пропущено (артикул уже есть среди ваших ручных товаров): {_list(ss['skipped_manual'])}")
+        if ss.get("error"):
+            lines.append(f"⚠️ Сбор новых товаров с сайта: {ss['error']}")
     lines.append(f"Товаров в файле для Prom: {feed_count}")
     lines.append(f"Проверено на сайте поставщика: {site.get('checked', 0)}")
     if site.get("first_found"):
@@ -53,7 +69,7 @@ def build(new_count, upd_count, site, feed_count, error=""):
 
 
 def is_news(new_count, upd_count, site, error=""):
-    return bool(error or new_count or upd_count or site.get("first_found") or site.get("changed")
+    return bool(error or new_count or upd_count or site.get("first_found") or _site_source_report().get("added") or site.get("changed")
                 or site.get("out_of_stock") or site.get("back_in_stock") or site.get("not_found")
                 or site.get("blocked") or site.get("errors")
                 or any(_feed_report().get(k) for k in ("dropped", "returned", "guard")))

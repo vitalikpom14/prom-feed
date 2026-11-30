@@ -528,6 +528,8 @@ def build_rows(catalog):
         desc = f"{notes_ru}{video}<p>{name_ru}</p>{d_ru}{box}"
         desc_uk = f"{notes_uk}{video}<p>{full_uk}</p>{d_uk}{box_uk}"
         photos = list(r.get("images", [])) + list(site.get("images", []))
+        if not photos and str(r.get("source", "")).startswith("сайт"):
+            continue  # товар с сайта, фото ещё не скачались — добавим в фид, когда будут
         brand = site.get("brand") or _spec(specs, r"^(виробник|производитель|бренд|торгова марка|торговая марка|brand)$")
         country = _spec(specs, r"країна|страна")
         spec_cells = []
@@ -563,6 +565,17 @@ def build_rows(catalog):
             ]
             + spec_cells
         )
+    limit = getattr(S, "FEED_MAX_ITEMS", 0)
+    if limit and len(rows) > limit:
+        # больше лимита: сначала убираем «нет в наличии», потом самые старые
+        def order(row):
+            rec = catalog[row[0]]
+            return (row[13] == "-", rec.get("first_seen") or "")
+        keep = sorted(rows, key=order)
+        kept = {row[0] for row in keep[: limit]}
+        keep = [row for row in rows if row[0] in kept]
+        print(f"Лимит фида {limit}: не вошло {len(rows) - limit} товаров")
+        rows = keep
     return rows
 
 
@@ -654,6 +667,11 @@ def process_files(paths):
         total_upd += u
         done.append(digest)
     import enrich
+    try:
+        import site_source  # новые товары с сайта: «Новинки», потом категории (только «В наявності»)
+        site_source.collect(catalog)
+    except Exception as e:  # noqa: BLE001 — сбой тут не должен ломать остальной фид
+        print(f"! Новые товары с сайта не собраны: {e}")
     enrich.run(catalog, IMG_DIR, _to_jpeg, safe_name)
     translate_missing(catalog)
     rows = build_rows(catalog)
