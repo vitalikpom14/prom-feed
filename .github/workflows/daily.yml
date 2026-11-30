@@ -37,6 +37,7 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TG_SESSION: ${{ secrets.TG_SESSION }}
           TG_CHANNEL: ${{ secrets.TG_CHANNEL }}
+          PROM_API_TOKEN: ${{ secrets.PROM_API_TOKEN }}   # чтобы не дублировать ваши ручные товары
         run: python run.py
 
       - name: Сохранить изменения
