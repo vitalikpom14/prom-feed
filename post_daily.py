@@ -38,26 +38,39 @@ CATALOG_URL = "https://telegra.ph/VOROTILA--ves-katalog-11-29"
 
 KYIV = ZoneInfo("Europe/Kyiv")
 POSTED_FILE = feed.DATA / "daily_posted.json"
-LATE_MINUTES = 100   # GitHub запускает по расписанию с опозданием — слот ещё «живой» столько минут
+# GitHub часто опаздывает с запуском по расписанию на часы или пропускает запуски.
+# Поэтому робот запускается каждые 20 минут и «догоняет» пропущенные слоты:
+# публикует 1 пост за запуск, не чаще, чем раз в MIN_GAP_MINUTES, и не позже LAST_POST_TIME.
+MIN_GAP_MINUTES = 45
+LAST_POST_TIME = "21:30"
 
 
-def esc(t):
-    return html.escape(str(t), quote=False)
-
-
-def due_slot(now):
-    """Какой слот (время из DAILY_TIMES) наступил не позже LATE_MINUTES минут назад, иначе None."""
-    best = None
+def due_slot(now, done=(), last_post=None):
+    """Самый ранний слот сегодня, время которого уже наступило, а пост за него ещё не вышел; иначе None."""
+    h, m = map(int, LAST_POST_TIME.split(":"))
+    if now > now.replace(hour=h, minute=m, second=0, microsecond=0):
+        return None
+    if last_post and now - last_post < timedelta(minutes=MIN_GAP_MINUTES):
+        return None
     for t in DAILY_TIMES:
         h, m = map(int, t.split(":"))
-        slot = now.replace(hour=h, minute=m, second=0, microsecond=0)
-        if slot <= now < slot + timedelta(minutes=LATE_MINUTES):
-            best = t
-    return best
+        if t not in done and now.replace(hour=h, minute=m, second=0, microsecond=0) <= now:
+            return t
+    return None
+
+
+def last_post_today(posted, today):
+    times = []
+    for k, v in posted.items():
+        if k != "_slots" and isinstance(v, str) and v.startswith(today):
+            try:
+                times.append(datetime.fromisoformat(v))
+            except ValueError:
+                pass
+    return max(times) if times else None
 
 
 _TR_FAILED = []
-
 
 def name_uk(rec, art=""):
     """Украинское название: ручное/с сайта поставщика -> уже переведённое -> перевод сейчас. Нет — None."""
@@ -199,15 +212,15 @@ def main():
     today = now.date().isoformat()
     posted = feed.load_json(POSTED_FILE, {})
     slots_done = posted.get("_slots", {}).get(today, [])
-    slot = due_slot(now)
-    print(f"Сейчас по Киеву: {now:%d.%m.%Y %H:%M}")
+    last = last_post_today(posted, today)
+    slot = due_slot(now, slots_done, last)
+    print(f"Сейчас по Киеву: {now:%d.%m.%Y %H:%M}. Сегодня уже вышли слоты: {', '.join(slots_done) or 'нет'}")
     if not now_mode:
         if not slot:
-            print("Сейчас не время поста (слоты: " + ", ".join(DAILY_TIMES) + "). Выходим.")
+            print("Сейчас публиковать нечего (слоты: " + ", ".join(DAILY_TIMES)
+                  + f"; между постами не меньше {MIN_GAP_MINUTES} мин; не позже {LAST_POST_TIME}). Выходим.")
             return
-        if slot in slots_done:
-            print(f"Пост за {slot} уже был сегодня. Выходим.")
-            return
+        print(f"Публикуем пост за слот {slot}.")
 
     catalog = feed.load_json(feed.CATALOG_FILE, {})
     token = os.environ.get("PROM_API_TOKEN", "").strip()
