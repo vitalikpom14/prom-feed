@@ -136,7 +136,8 @@ def bot_keyboard():
     row1 = [b for b in ({"text": "Написати менеджеру", "url": MANAGER_URL} if MANAGER_URL else None,
                         {"text": "Весь каталог", "url": catalog_url()} if catalog_url() else None) if b]
     rows = [row1] if row1 else []
-    rows.append([{"text": "Перейти на сайт", "url": SITE_URL}])
+    row2 = [{"text": "Умови", "url": terms_url()}] if terms_url() else []
+    rows.append(row2 + [{"text": "Перейти на сайт", "url": SITE_URL}])
     return {"inline_keyboard": rows}
 
 
@@ -253,6 +254,74 @@ def catalog_url():
     if CATALOG_URL:
         return CATALOG_URL
     return feed.load_json(CATALOG_PAGE_FILE, {}).get("url", "")
+
+
+# ---- Страница «Умови роботи» в Telegraph (секрет TG_TELEGRAPH_TOKEN), кнопка «Умови» ----
+# Чтобы поменять текст: правьте TERMS_LINES_UA и запустите «Отправка новых товаров» (dry_run true).
+# Ссылка страницы хранится в data/terms_page.json, кнопку «Умови» берут оттуда оба робота.
+TERMS_PAGE_FILE = feed.DATA / "terms_page.json"
+TERMS_PAGE_TITLE = "VOROTILA — умови роботи"
+TERMS_MANAGER_URL = "https://t.me/vorotila_opt_ua"   # ссылка во фразе «Написати менеджеру»
+TERMS_HEADER_UA = "УМОВИ РОБОТИ:"
+TERMS_LINES_UA = [
+    "📋 УМОВИ РОБОТИ",
+    "",
+    "🤝 Працюємо з ФОП: КАЯФА ДАРІЯ СЕРГІЇВНА, ІПН 3633508502",
+    "📦 Тільки гуртові замовлення: мінімальна сума від 5000 грн",
+    "💎 Спеціальна ціна: від 15 000 грн",
+    "🚚 Доставка по Україні: Нова Пошта",
+    "💳 Оплата:",
+    "• Пром-оплата",
+    "• Оплата частинами",
+    "• Оплата на рахунок",
+    "• Картка Visa/Mastercard (WayForPay)",
+    "📝 Актуальна наявність та знижки: у менеджера",
+    "✍️ Замовлення: «Написати менеджеру»",
+]
+
+
+def terms_url():
+    """Ссылка для кнопки «Умови» (пусто, пока страница не создана — тогда кнопки нет)."""
+    return feed.load_json(TERMS_PAGE_FILE, {}).get("url", "")
+
+
+def _terms_line(t):
+    """Строка страницы (список узлов); «Написати менеджеру» — кликабельная ссылка на менеджера."""
+    phrase = "Написати менеджеру"
+    if phrase in t and TERMS_MANAGER_URL:
+        a, b = t.split(phrase, 1)
+        return [x for x in (a, {"tag": "a", "attrs": {"href": TERMS_MANAGER_URL}, "children": [phrase]}, b) if x]
+    return [t] if t else []
+
+
+def update_terms_page():
+    """Создаёт (первый раз) и обновляет страницу Telegraph «Умови роботи»."""
+    token = os.environ.get("TG_TELEGRAPH_TOKEN", "").strip()
+    if not token:
+        return
+    try:
+        page = feed.load_json(TERMS_PAGE_FILE, {})
+        content = []
+        if banner_url():
+            content.append({"tag": "figure", "children": [{"tag": "img", "attrs": {"src": banner_url()}}]})
+        content.append({"tag": "p", "children": [{"tag": "b", "children": [TERMS_HEADER_UA]}]})
+        body = []
+        for k, t in enumerate(TERMS_LINES_UA):  # одним блоком, строка под строкой (как в макете)
+            if k:
+                body.append({"tag": "br"})
+            body += _terms_line(t)
+        content.append({"tag": "p", "children": body})
+        params = {"access_token": token, "title": TERMS_PAGE_TITLE, "author_name": "VOROTILA",
+                  "author_url": SITE_URL, "content": content}
+        if page.get("path"):
+            _telegraph(f"editPage/{page['path']}", params)
+        else:
+            res = _telegraph("createPage", params)
+            page = {"path": res["path"], "url": res["url"]}
+            feed.save_json(TERMS_PAGE_FILE, page)
+        print(f"Страница «Умови» обновлена: {page['url']}")
+    except Exception as e:  # noqa: BLE001  — страница не должна ломать отправку
+        print(f"ВНИМАНИЕ: не удалось обновить страницу «Умови»: {e}")
 
 
 def _channel_file_posts():
@@ -419,6 +488,7 @@ def write_full_catalog(catalog, prom, dry):
 
 def main():
     dry = "--dry-run" in sys.argv
+    update_terms_page()  # страница «Умови» (и при пробном запуске), чтобы кнопка «Умови» работала
     if "--resend-all" in sys.argv:
         resend_old(dry)
         return

@@ -34,6 +34,8 @@ ORDER_URL = "https://t.me/vorotila_opt_ua"     # кнопка «Написати
 SITE_URL = "https://vorotila-opt.com.ua"       # кнопка «Перейти на сайт» (если ссылки на товар нет)
 # кнопка «Весь каталог» (запасная ссылка; обычно берётся из data/catalog_page.json)
 CATALOG_URL = "https://telegra.ph/VOROTILA--ves-katalog-11-29"
+# кнопка «Умови» (запасная ссылка; обычно берётся из data/terms_page.json). Пусто — пока нет страницы.
+TERMS_URL = ""
 # ================================================================================
 
 KYIV = ZoneInfo("Europe/Kyiv")
@@ -160,11 +162,21 @@ def catalog_url():
     return feed.load_json(feed.DATA / "catalog_page.json", {}).get("url") or CATALOG_URL
 
 
+def terms_url():
+    """Кнопка «Умови»: страница Telegraph «Умови роботи» (создаёт announce.py, data/terms_page.json)."""
+    return feed.load_json(feed.DATA / "terms_page.json", {}).get("url") or TERMS_URL
+
+
 def keyboard(link):
     rows = [[{"text": "✍️ Написати менеджеру", "url": ORDER_URL},
              {"text": "🌐 Перейти на сайт", "url": link or SITE_URL}]]
+    row2 = []
     if catalog_url():
-        rows.append([{"text": "📚 Весь каталог", "url": catalog_url()}])
+        row2.append({"text": "📚 Весь каталог", "url": catalog_url()})
+    if terms_url():
+        row2.append({"text": "📋 Умови", "url": terms_url()})
+    if row2:
+        rows.append(row2)
     return {"inline_keyboard": rows}
 
 
