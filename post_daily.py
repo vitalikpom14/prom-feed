@@ -45,6 +45,10 @@ MIN_GAP_MINUTES = 45
 LAST_POST_TIME = "21:30"
 
 
+def esc(t):
+    return html.escape(str(t), quote=False)
+
+
 def due_slot(now, done=(), last_post=None):
     """Самый ранний слот сегодня, время которого уже наступило, а пост за него ещё не вышел; иначе None."""
     h, m = map(int, LAST_POST_TIME.split(":"))
