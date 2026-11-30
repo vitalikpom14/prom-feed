@@ -103,7 +103,7 @@ def check_channel(client):
 SITE_URL = "https://vorotila-opt.com.ua"
 # Кнопка «Написати менеджеру»: ссылка на Telegram менеджера, например "https://t.me/imya_menedzhera".
 # Пусто — кнопки не будет.
-MANAGER_URL = "https://t.me/vitalikpom"
+MANAGER_URL = "https://t.me/vorotila_opt_ua"
 # Кнопка «Весь каталог»: страница со всеми товарами. Пусто — кнопки не будет.
 CATALOG_URL = ""
 
