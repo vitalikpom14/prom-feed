@@ -2,12 +2,16 @@ name: Ежедневное обновление фида
 
 on:
   schedule:
-    # Время в UTC. Минуты «непопулярные» (не :00 и не :30): в ровные минуты GitHub
-    # перегружен и опаздывает на часы.
-    - cron: "17 20 * * *"    # основной: 22:17 по Киеву (зимой) / 23:17 (летом)
+    # ОСНОВНОЙ запуск: внешний таймер cron-job.org в 22:17 по Киеву (точно по времени)
+    # вызывает этот workflow с timer=true. GitHub по расписанию опаздывает на часы,
+    # поэтому его расписание оставлено только как ЗАПАСНОЕ (время в UTC):
     - cron: "43 22 * * *"    # запасной: 00:43 по Киеву (зимой) / 01:43 (летом).
-                             # Если основной уже собрал фид за эту ночь, запасной ничего не делает.
-  workflow_dispatch:          # кнопка «Run workflow» для ручного запуска
+                             # Если фид за эту ночь уже собран, запасной ничего не делает.
+  workflow_dispatch:          # кнопка «Run workflow» для ручного запуска и вызов от таймера
+    inputs:
+      timer:
+        description: "Служебное: true = запуск от внешнего таймера cron-job.org (работает как запуск по расписанию). Вручную не менять"
+        default: "false"
 
 permissions:
   contents: write
@@ -15,7 +19,7 @@ permissions:
 jobs:
   # Защита от двойного запуска: по расписанию фид собирается один раз за ночь.
   # «Ночь» = дата по Киеву минус 10 часов (22:17 и 00:43 следующего дня считаются одной ночью).
-  # Ручной запуск (кнопка Run workflow) работает всегда.
+  # Ручной запуск (кнопка Run workflow) работает всегда. Таймер cron-job.org считается запуском по расписанию.
   check:
     runs-on: ubuntu-latest
     outputs:
@@ -25,12 +29,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: data
+          ref: ${{ github.ref_name }}   # самая свежая версия (а не на момент постановки в очередь), чтобы видеть отметки прошлых запусков
       - id: c
+        env:
+          # «Автоматический» запуск = по расписанию GitHub или от внешнего таймера.
+          AUTO: ${{ github.event_name == 'schedule' || github.event.inputs.timer == 'true' }}
         run: |
           NIGHT=$(TZ=Europe/Kyiv date -d '-10 hours' +%F)
           echo "night=$NIGHT" >> "$GITHUB_OUTPUT"
           LAST=$(python3 -c "import json;print(json.load(open('data/schedule_marks.json')).get('feed',''))" 2>/dev/null || true)
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "$LAST" = "$NIGHT" ]; then
+          if [ "$AUTO" = "true" ] && [ "$LAST" = "$NIGHT" ]; then
             echo "Фид за ночь $NIGHT уже собран, пропускаю." | tee -a "$GITHUB_STEP_SUMMARY"
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
@@ -46,6 +54,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}   # самая свежая версия (а не на момент постановки в очередь), чтобы видеть отметки прошлых запусков
 
       - uses: actions/setup-python@v5
         with:
@@ -69,7 +79,7 @@ jobs:
         run: python run.py
 
       - name: Отметить, что фид за эту ночь собран
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || github.event.inputs.timer == 'true'
         env:
           NIGHT: ${{ needs.check.outputs.night }}
         run: |

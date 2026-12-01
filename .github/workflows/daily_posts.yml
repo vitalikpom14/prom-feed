@@ -3,16 +3,20 @@ name: Ежедневные посты с новинками в Telegram-кана
 on:
   schedule:
     # 6 постов в день по Киеву: 08:00, 10:24, 12:48, 15:12, 17:36, 20:00.
-    # GitHub часто опаздывает на часы или пропускает запуски по расписанию, поэтому
-    # робот заглядывает каждые 20 минут (с 05:07 до 19:47 UTC = 07:07–21:47 по Киеву зимой)
-    # и сам решает, пора ли публиковать: догоняет пропущенные слоты, 1 пост за раз,
-    # не чаще раза в 45 минут. Лишние запуски заканчиваются за ~20 секунд.
-    - cron: "7,27,47 5-19 * * *"
+    # ОСНОВНОЙ запуск: внешний таймер cron-job.org точно в эти минуты вызывает
+    # этот workflow с timer=true. GitHub по расписанию опаздывает или пропускает,
+    # поэтому его расписание оставлено как ЗАПАСНОЕ: раз в час в :37 (07:37–21:37 по Киеву зимой).
+    # post_daily.py сам решает, пора ли публиковать: догоняет пропущенные слоты, 1 пост за раз,
+    # не чаще раза в 45 минут, слот не публикуется дважды. Лишние запуски заканчиваются за ~20 секунд.
+    - cron: "37 5-19 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
         description: "Пробный запуск (только показать пост, ничего не отправлять): true / false. false = опубликовать 1 товар сейчас"
         default: "true"
+      timer:
+        description: "Служебное: true = запуск от внешнего таймера cron-job.org (работает как запуск по расписанию). Вручную не менять"
+        default: "false"
 
 permissions:
   contents: write
@@ -26,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}   # самая свежая версия (а не на момент постановки в очередь), чтобы видеть отметки прошлых запусков
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -38,8 +44,12 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           DRY: ${{ github.event.inputs.dry_run }}
           EVENT: ${{ github.event_name }}
+          TIMER: ${{ github.event.inputs.timer }}
         run: |
-          if [ "$EVENT" = "workflow_dispatch" ]; then
+          # Таймер = как по расписанию: пост за наступивший слот, без дублей (dry_run не учитывается).
+          if [ "$TIMER" = "true" ]; then
+            python post_daily.py
+          elif [ "$EVENT" = "workflow_dispatch" ]; then
             if [ "$DRY" = "false" ]; then python post_daily.py --now; else python post_daily.py --dry-run | tee -a "$GITHUB_STEP_SUMMARY"; fi
           else
             python post_daily.py
