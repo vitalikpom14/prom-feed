@@ -2,8 +2,11 @@ name: Отправка новых товаров в Telegram-канал
 
 on:
   schedule:
-    - cron: "0 0 * * *"      # 00:00 UTC = 02:00 по Киеву (зимой) / 03:00 (летом):
-                             # после ночного импорта на Prom (00:30), утром всё уже в канале
+    # Время в UTC. Минуты «непопулярные» (не :00 и не :30): в ровные минуты GitHub
+    # перегружен и опаздывает на часы.
+    - cron: "13 0 * * *"     # основной: 02:13 по Киеву (зимой) / 03:13 (летом), после ночного импорта на Prom
+    - cron: "41 3 * * *"     # запасной: 05:41 по Киеву (зимой) / 06:41 (летом).
+                             # Если за сегодня уже отправлено, запасной ничего не делает (в канал 1 файл за ночь).
   workflow_dispatch:
     inputs:
       dry_run:
@@ -16,12 +19,36 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: feed
-  cancel-in-progress: false
-
 jobs:
+  # Защита от двойной отправки: по расписанию в канал уходит не больше одного раза за день (дата по Киеву).
+  # Ручной запуск (кнопка Run workflow) работает всегда.
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.c.outputs.run }}
+      day: ${{ steps.c.outputs.day }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: data
+      - id: c
+        run: |
+          DAY=$(TZ=Europe/Kyiv date +%F)
+          echo "day=$DAY" >> "$GITHUB_OUTPUT"
+          LAST=$(python3 -c "import json;print(json.load(open('data/schedule_marks.json')).get('announce',''))" 2>/dev/null || true)
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$LAST" = "$DAY" ]; then
+            echo "Сегодня ($DAY) уже отправляли в канал, пропускаю." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   announce:
+    needs: check
+    if: needs.check.outputs.run == 'true'
+    concurrency:
+      group: feed
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,6 +72,18 @@ jobs:
           if [ "$RESEND" = "true" ]; then
             if [ "$DRY" = "true" ]; then python announce.py --resend-all --dry-run; else python announce.py --resend-all; fi
           elif [ "$DRY" = "true" ]; then python announce.py --dry-run | tee -a "$GITHUB_STEP_SUMMARY"; else python announce.py; fi
+      - name: Отметить, что сегодня уже отправляли
+        if: github.event_name == 'schedule'
+        env:
+          DAY: ${{ needs.check.outputs.day }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path("data/schedule_marks.json")
+          m = json.loads(p.read_text()) if p.exists() else {}
+          m["announce"] = os.environ["DAY"]
+          p.write_text(json.dumps(m, ensure_ascii=False, indent=1))
+          PY
       - name: Запомнить отправленное
         run: |
           git config user.name "feed-bot"
@@ -52,6 +91,8 @@ jobs:
           git add -A data docs
           if git diff --cached --quiet; then echo "Изменений нет"; else
             git commit -m "Отправлено в канал $(date -u +%Y-%m-%d)"
-            git pull --rebase origin ${{ github.ref_name }}
-            git push
+            for i in 1 2 3 4; do
+              git pull --rebase origin ${{ github.ref_name }} && git push && break
+              sleep $((i * 10))
+            done
           fi

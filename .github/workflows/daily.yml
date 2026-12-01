@@ -2,19 +2,47 @@ name: Ежедневное обновление фида
 
 on:
   schedule:
-    - cron: "0 20 * * *"     # каждый день в 20:00 UTC = 22:00 по Киеву (зимой) / 23:00 (летом):
-                             # файл готов до полуночи, Prom забирает его ночью после 00:00
+    # Время в UTC. Минуты «непопулярные» (не :00 и не :30): в ровные минуты GitHub
+    # перегружен и опаздывает на часы.
+    - cron: "17 20 * * *"    # основной: 22:17 по Киеву (зимой) / 23:17 (летом)
+    - cron: "43 22 * * *"    # запасной: 00:43 по Киеву (зимой) / 01:43 (летом).
+                             # Если основной уже собрал фид за эту ночь, запасной ничего не делает.
   workflow_dispatch:          # кнопка «Run workflow» для ручного запуска
 
 permissions:
   contents: write
 
-concurrency:
-  group: feed
-  cancel-in-progress: false
-
 jobs:
+  # Защита от двойного запуска: по расписанию фид собирается один раз за ночь.
+  # «Ночь» = дата по Киеву минус 10 часов (22:17 и 00:43 следующего дня считаются одной ночью).
+  # Ручной запуск (кнопка Run workflow) работает всегда.
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.c.outputs.run }}
+      night: ${{ steps.c.outputs.night }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: data
+      - id: c
+        run: |
+          NIGHT=$(TZ=Europe/Kyiv date -d '-10 hours' +%F)
+          echo "night=$NIGHT" >> "$GITHUB_OUTPUT"
+          LAST=$(python3 -c "import json;print(json.load(open('data/schedule_marks.json')).get('feed',''))" 2>/dev/null || true)
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$LAST" = "$NIGHT" ]; then
+            echo "Фид за ночь $NIGHT уже собран, пропускаю." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   update:
+    needs: check
+    if: needs.check.outputs.run == 'true'
+    concurrency:
+      group: feed
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +68,19 @@ jobs:
           PROM_API_TOKEN: ${{ secrets.PROM_API_TOKEN }}   # чтобы не дублировать ваши ручные товары
         run: python run.py
 
+      - name: Отметить, что фид за эту ночь собран
+        if: github.event_name == 'schedule'
+        env:
+          NIGHT: ${{ needs.check.outputs.night }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path("data/schedule_marks.json")
+          m = json.loads(p.read_text()) if p.exists() else {}
+          m["feed"] = os.environ["NIGHT"]
+          p.write_text(json.dumps(m, ensure_ascii=False, indent=1))
+          PY
+
       - name: Сохранить изменения
         run: |
           git config user.name "feed-bot"
@@ -49,6 +90,8 @@ jobs:
             echo "Изменений нет"
           else
             git commit -m "Обновление фида $(date -u +%Y-%m-%d)"
-            git pull --rebase origin ${{ github.ref_name }}
-            git push
+            for i in 1 2 3 4; do
+              git pull --rebase origin ${{ github.ref_name }} && git push && break
+              sleep $((i * 10))
+            done
           fi
