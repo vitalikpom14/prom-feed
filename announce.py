@@ -170,13 +170,30 @@ def _bot_call(token, method, fields, file_path=None):
                    "Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n".encode())
         body.write(Path(file_path).read_bytes() + b"\r\n")
     body.write(f"--{boundary}--\r\n".encode())
-    req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}", data=body.getvalue(),
-                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
-    try:
-        with urllib.request.urlopen(req, timeout=120) as r:
-            res = json.load(r)
-    except urllib.error.HTTPError as e:
-        res = json.loads(e.read() or b"{}")
+    if fields or file_path:
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}", data=body.getvalue(),
+                                     headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    else:  # без полей (getMe) — простой GET: пустую форму Telegram может не принять
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}")
+    res = {}
+    for attempt in range(3):  # проверки (getMe/getChat) при пустой ошибке Telegram — повторить
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                res = json.load(r)
+        except urllib.error.HTTPError as e:
+            raw = e.read() or b"{}"
+            try:
+                res = json.loads(raw)
+            except ValueError:
+                res = {"description": f"HTTP {e.code}"}
+            if not res.get("description"):
+                res["description"] = f"HTTP {e.code}"
+        except (urllib.error.URLError, TimeoutError) as e:
+            res = {"description": f"нет связи: {e}"}
+        if res.get("ok") or method not in ("getMe", "getChat") or attempt == 2:  # отправку не повторяем
+            break
+        import time
+        time.sleep(5)
     if not res.get("ok"):
         raise SystemExit(f"ОШИБКА бота Telegram ({method}): {res.get('description')}. "
                          "Проверьте секрет TG_BOT_TOKEN и что бот — админ канала с правом публикации.")
